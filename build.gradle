@@ -55,7 +55,13 @@ dependencies {
     compile("org.quiltmc:mappings-hasher:1.1.1:all")
     compile("com.google.guava:guava:31.1-jre")
     compile("net.fabricmc:tiny-remapper:0.8.6")
-    compile("org.quiltmc:quiltflower:1.8.0")
+    compile("org.vineflower:vineflower:1.11.2")
+
+    compile("org.ow2.asm:asm:9.10.1")
+    compile("org.ow2.asm:asm-commons:9.10.1")
+    compile("org.ow2.asm:asm-tree:9.10.1")
+    compile("org.ow2.asm:asm-analysis:9.10.1")
+    compile("org.ow2.asm:asm-util:9.10.1")
 }
 
 def compile(str, closure = {}) {

@@ -383,6 +383,7 @@ abstract class Namespace(val id: String) {
     open fun supportsFieldDescription(): Boolean = true
     open fun supportsSource(): Boolean = false
     open fun hasMethodArgs(version: String): Boolean = false
+    open fun isIdentityMappings(mappings: MappingsContainer): Boolean = false
     
     data class PreSource(
         val result: GameJarProvider.Result,
@@ -422,7 +423,7 @@ abstract class Namespace(val id: String) {
         val options = createFFOptions(threads)
 
         val ff = Fernflower({ outer, inner -> getBytes(outer, inner) },
-            QfResultSaver(File(sourcesDir.absolutePath)), options as Map<String, Any>, PrintStreamLogger(System.out)
+            QfResultSaver(File(sourcesDir.absolutePath)), options as Map<String, Any>, PrintStreamLogger(System.err)
         )
 
         for (library in result.libraries) {
@@ -472,46 +473,54 @@ abstract class Namespace(val id: String) {
         gameJars: GameJarProvider.Result,
         mappings: MappingsContainer
     ) = runCatching {
+        if (isIdentityMappings(mappings)) return@runCatching gameJars.minecraftFile
         val filteredJar = config.cacheDirectory / "minecraft-jars" / "$version-client-filtered.jar"
-        if (remappedJar.exists()) return@runCatching remappedJar
-        if (!filteredJar.exists()) {
-            JarOutputStream(Files.newOutputStream(Paths.get(filteredJar.absolutePath))).use {
-                ZipFile(gameJars.minecraftFile.readBytes()).forEachEntry { path, entry ->
-                    if (path.endsWith(".class")) {
-                        val reader = ClassReader(entry.bytes)
-                        val writer = ClassWriter(0)
-                        reader.accept(object : ClassVisitor(Opcodes.ASM9, writer) {
-                            override fun visitMethod(
-                                access: Int,
-                                name: String?,
-                                descriptor: String?,
-                                signature: String?,
-                                exceptions: Array<out String>?
-                            ): MethodVisitor {
-                                return object : MethodVisitor(
-                                    api,
-                                    super.visitMethod(access, name, descriptor, signature, exceptions)
-                                ) {
-                                    override fun visitLocalVariable(
-                                        name: String?,
-                                        descriptor: String?,
-                                        signature: String?,
-                                        start: Label?,
-                                        end: Label?,
-                                        index: Int
+        // 空 zip 恰好是 22 字节，缓存命中前校验文件非空，避免被历史失败产物毒化
+        if (remappedJar.exists() && File(remappedJar.absolutePath).length() > 22) return@runCatching remappedJar
+        if (!filteredJar.exists() || File(filteredJar.absolutePath).length() <= 22) {
+            if (filteredJar.exists()) filteredJar.delete()
+            try {
+                JarOutputStream(Files.newOutputStream(Paths.get(filteredJar.absolutePath))).use {
+                    ZipFile(gameJars.minecraftFile.readBytes()).forEachEntry { path, entry ->
+                        if (path.endsWith(".class")) {
+                            val reader = ClassReader(entry.bytes)
+                            val writer = ClassWriter(0)
+                            reader.accept(object : ClassVisitor(Opcodes.ASM9, writer) {
+                                override fun visitMethod(
+                                    access: Int,
+                                    name: String?,
+                                    descriptor: String?,
+                                    signature: String?,
+                                    exceptions: Array<out String>?
+                                ): MethodVisitor {
+                                    return object : MethodVisitor(
+                                        api,
+                                        super.visitMethod(access, name, descriptor, signature, exceptions)
                                     ) {
-                                    }
+                                        override fun visitLocalVariable(
+                                            name: String?,
+                                            descriptor: String?,
+                                            signature: String?,
+                                            start: Label?,
+                                            end: Label?,
+                                            index: Int
+                                        ) {
+                                        }
 
-                                    override fun visitParameter(name: String?, access: Int) {
+                                        override fun visitParameter(name: String?, access: Int) {
+                                        }
                                     }
                                 }
-                            }
-                        }, 0)
-                        it.putNextEntry(ZipEntry(path))
-                        it.write(writer.toByteArray())
-                        it.closeEntry()
+                            }, 0)
+                            it.putNextEntry(ZipEntry(path))
+                            it.write(writer.toByteArray())
+                            it.closeEntry()
+                        }
                     }
                 }
+            } catch (e: Throwable) {
+                filteredJar.delete()
+                throw e
             }
         }
         val remapper = TinyRemapper.newRemapper()
@@ -578,10 +587,17 @@ abstract class Namespace(val id: String) {
             .build()
         remapper.readClassPath(*gameJars.libraries.map { Paths.get(it.absolutePath) }.toTypedArray())
         remapper.readInputs(Paths.get(filteredJar.absolutePath))
-        OutputConsumerPath.Builder(Paths.get(remappedJar.absolutePath)).build().use { path ->
-            remapper.apply(path)
+        // tiny-remapper 0.8.6 的告警硬编码写入 System.out，会污染 stdio 协议，临时重定向到 stderr
+        val originalOut = System.out
+        try {
+            System.setOut(System.err)
+            OutputConsumerPath.Builder(Paths.get(remappedJar.absolutePath)).build().use { path ->
+                remapper.apply(path)
+            }
+            remapper.finish()
+        } finally {
+            System.setOut(originalOut)
         }
-        remapper.finish()
         return@runCatching remappedJar
     }
 
